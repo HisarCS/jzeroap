@@ -7,9 +7,21 @@ const CFG = Object.assign({
   GOOGLE_CLIENT_ID: "869819921251-e2hfjrttem2t0vpnrsjb0sgbvghsfras.apps.googleusercontent.com"
 }, window.JZ_CONFIG);
 const SERVER = /^https:\/\//.test(CFG.APPS_SCRIPT_URL);
+const APP_VERSION = "1.1.0";   // keep equal to VERSION in the repo root, APP_VERSION in Code.gs and app.js?v= in index.html (see CHANGELOG.md)
+// Footer: site version, plus the server's when it differs (a Code.gs deploy that is behind or ahead of the site).
+function footer(serverVersion) {
+  const ft = document.querySelector("footer"); if (!ft) return;
+  const sv = serverVersion && serverVersion !== APP_VERSION ? ` (server v${serverVersion})` : "";
+  ft.textContent = `AP CSA · Hisar 2026–2027 · ${SERVER ? "Sign in with your school account" : "Your progress is saved in this browser"} · v${APP_VERSION}${sv}`;
+}
 const JUDGE0 = "https://ce.judge0.com";
 const DOMAIN = "hisarschool.k12.tr";
-const PEEK_AFTER = 2;   // wrong attempts needed before the solution can be shown (unless already solved)
+const PEEK_AFTER = 2;   // wrong attempts needed before the solution can be shown (unless already solved); default
+// Server mode: the teacher can change it (`settings`); the server sends it in `me` as settings.peekAfter, remembered here between visits.
+const okPeek = (n) => Number.isInteger(n) && n >= 0 && n <= 10;
+let peekN = PEEK_AFTER;
+try { const v = localStorage.getItem("jz:peek"); if (SERVER && v !== null && okPeek(+v)) peekN = +v; } catch {}
+function setPeek(n) { if (!SERVER || !okPeek(n)) return; peekN = n; try { localStorage.setItem("jz:peek", String(n)); } catch {} }
 const $ = (s) => document.querySelector(s);
 const app = $("#app");
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -63,7 +75,7 @@ const factor = (s) => Math.min(s.peeked ? 0.25 : 1, Math.max(0.25, (1 - 0.25 * (
 // Any penalty takes off at least 1 point (so the 10% hint cost still bites on 3-point questions) and never goes below 1.
 const val = (P, f) => (f >= 1 ? P : Math.max(1, Math.min(P - 1, Math.round(P * f))));
 const worth = (p, s) => (SERVER && Number.isFinite(s.nw) ? s.nw : val(p.points, factor(s)));
-const solOpen = (p, s) => !!(s.peeked || (s.fails || 0) >= PEEK_AFTER || isDone(p, s));
+const solOpen = (p, s) => !!(s.peeked || (s.fails || 0) >= peekN || isDone(p, s));
 const best = (p) => Math.min(st.subs[p.id]?.best || 0, p.points);
 
 async function boot() {
@@ -73,9 +85,9 @@ async function boot() {
     app.innerHTML = `<div class="card bad">Could not load the questions: ${esc(e.message)}</div>`;
     return;
   }
-  Q = Q.filter((p) => unitOf(p.topic) <= 2);   // only Units 1-2 are open this year
+  Q = Q.filter((p) => unitOf(p.topic) <= 4);   // Units 1-4 are open
   Q.forEach((p) => (QM[p.id] = p));
-  if (SERVER) { const ft = document.querySelector("footer"); if (ft) ft.textContent = "AP CSA · Hisar 2026–2027 · Sign in with your school account"; }
+  footer();
   window.addEventListener("hashchange", route);
   route();
   if (SERVER && st.name && tokenOk()) srv("me").then((m) => { if (String(m.email || "").toLowerCase() === st.email) { applyMe(m); if (/^#?\/?(\?.*)?$|^#\/me/.test(location.hash)) route(); } }).catch(() => {});   // refresh the cache so solved status matches other browsers
@@ -134,9 +146,11 @@ async function onCred(resp) {
 }
 // Fills the local cache from the server's `me` answer (the server is the source of truth for solved, best, tries, peeks and unit-test scores).
 function applyMe(m, j) {
+  if (m && typeof m.version === "string") footer(m.version.slice(0, 20));
   const em = String(m.email || j?.email || "").toLowerCase(), old = readState(em);   // this account's own cache only, never another student's
   st = old || blank(); const prev = st.subs; st.subs = {};
   st.email = em; st.name = String(m.name || j?.name || em).trim().slice(0, 80); st.teacher = !!m.teacher;
+  if (m.settings && typeof m.settings === "object") setPeek(m.settings.peekAfter);
   const T = {};
   Object.entries(m.state && typeof m.state === "object" ? m.state : {}).forEach(([id, v]) => {
     if (!v || typeof v !== "object") return;
@@ -178,6 +192,8 @@ const FRIENDLY = [
   [/title must be/i, "The title must be 1 to 120 characters."],
   [/due must be/i, "Choose a valid due date."],
   [/qids must be/i, "Select between 1 and 100 questions."],
+  [/^bad email$|not a code question/i, "Code is only kept for code, debug and project questions of school accounts."],
+  [/peekAfter must be/i, "Choose a number from 0 to 10."],
   [/too many submissions/i, "Too many submissions in a short time. Wait a minute and try again."],
 ];
 const friendly = (t) => (FRIENDLY.find(([re]) => re.test(t)) || [0, t])[1];
@@ -194,7 +210,7 @@ function welcome() {
   if (SERVER) {
     const em = endedMsg;   // cleared on the next sign-in (the hashchange re-renders this screen once more)
     app.innerHTML = `<div class="card hero"><div class="big">☕ JavaZero</div><div class="badge">AP CSA · Hisar 2026–2027</div>
-      <p class="muted">Practice Java from easy to hard — Unit 1 and Unit 2. Every question is checked instantly.</p>
+      <p class="muted">Practice Java from easy to hard — Units 1 to 4. Every question is checked instantly.</p>
       <p>Sign in with your school Google account (…@${DOMAIN}).</p><div id="gbtn" aria-label="Sign in with Google"></div><div id="msg" role="status">${em ? `<p class="warn">${esc(em)}</p>` : ""}</div>
       <p class="muted" style="font-size:13px">Your answers are graded and your progress is stored by the school's JavaZero service. Teacher? Sign in, then open the class view.</p></div>`;
     gis().then(() => google.accounts.id.renderButton($("#gbtn"), { theme: "outline", size: "large", text: "signin_with" })).catch((e) => $("#msg")?.insertAdjacentHTML("beforeend", `<p class="warn">${esc(e.message)}</p>`));
@@ -203,7 +219,7 @@ function welcome() {
   app.innerHTML = `<div class="card hero">
     <div class="big">☕ JavaZero</div>
     <div class="badge">AP CSA · Hisar 2026–2027</div>
-    <p class="muted">Practice Java from easy to hard — Unit 1 and Unit 2. Every question is checked instantly.</p>
+    <p class="muted">Practice Java from easy to hard — Units 1 to 4. Every question is checked instantly.</p>
     <label for="nm">Your name</label><input id="nm" autocomplete="name" placeholder="First Last">
     <label for="em">School e-mail</label><input id="em" type="email" autocomplete="email" placeholder="name@${DOMAIN}">
     <p><button class="btn big-btn" id="go">Start</button></p><div id="msg"></div>
@@ -241,7 +257,7 @@ function home() {
   if (!topic) {
     const topics = [...new Set(Q.map((p) => p.topic))].sort(topicSort);
     const units = [...new Set(topics.map(unitOf))];
-    const UNIT_NAMES = { 1: "Using Objects and Methods", 2: "Selection and Iteration" };
+    const UNIT_NAMES = { 1: "Using Objects and Methods", 2: "Selection and Iteration", 3: "Class Creation", 4: "Data Collections" };
     const next = nextUp();
     const tried = Object.keys(st.subs).length;
     const intro = tried ? "" : `<div class="steps"><div class="step"><b>1 · Pick a topic</b><br>Start with Unit 1 or choose any topic.</div><div class="step"><b>2 · Solve</b><br>Questions go from easy to hard. Run the samples before you submit.</div><div class="step"><b>3 · Grow</b><br>Full points on the first try; each wrong attempt costs 25%.</div></div>`;
@@ -393,8 +409,8 @@ function problemPage(p) {
     const box = $("#sol");
     if (shown) { box.innerHTML = shown; return; }
     if (solOpen(p, s)) { box.innerHTML = `<button class="btn alt" id="peek">Show the solution</button> <span class="muted">${s.peeked ? "(you already looked at it)" : isDone(p, s) ? "(you solved this one)" : "(your points for this question drop to 25% and your teacher can see that you looked)"}</span>`; $("#peek").onclick = peek; return; }
-    const k = Math.min(s.fails || 0, PEEK_AFTER);
-    box.innerHTML = `<button class="btn alt" id="peek" disabled aria-describedby="peekwhy">Show the solution</button> <span class="muted" id="peekwhy">Unlocks after ${PEEK_AFTER} wrong attempts (${k}/${PEEK_AFTER}).</span>`;
+    const k = Math.min(s.fails || 0, peekN);
+    box.innerHTML = `<button class="btn alt" id="peek" disabled aria-describedby="peekwhy">Show the solution</button> <span class="muted" id="peekwhy">Unlocks after ${plural(peekN, "wrong attempt")} (${k}/${peekN}).</span>`;
   };
   const peek = async () => {
     if (!s.peeked && !isDone(p, s) && !confirm("Show the solution? The most you can earn on this question will drop to 25%.")) return;
@@ -493,7 +509,7 @@ function report(p, cases, samples, score) {
   const tle = (c) => !c.ok && /time limit/i.test(c.status || "") ? `<div class="muted">Your program did not finish in time: check for a loop that never ends, or a Scanner waiting for input that never comes.</div>` : "";
   const mine = (c) => !samples && !c.ok && typeof c.got === "string" ? `<pre>your output:\n${c.got ? esc(c.got) : "(nothing)"}</pre>` : "";   // FRQ scenarios: the student's own output (never the expected one)
   return `<div class="card"><b>${samples ? "Sample results" : n === cases.length ? "✅ Accepted" : "Result"}: ${n}/${cases.length} ${fr ? "scenarios" : "tests"}${samples ? "" : " · +" + plural(score, "point")}</b>
-    ${cases.map((c, i) => `<div class="${c.ok ? "ok" : "bad fail"}">${c.ok ? "✓" : "✗"} ${nm} ${c.n ?? i + 1}: ${c.ok ? "passed" : esc(why(c))}
+    ${cases.map((c, i) => `<div class="${c.ok ? "ok" : "bad fail"}">${c.ok ? "✓" : "✗"} ${nm} ${c.n ?? i + 1}${!c.ok && typeof c.label === "string" && c.label ? ` <span class="muted">(${esc(c.label)})</span>` : ""}: ${c.ok ? "passed" : esc(why(c))}
       ${samples && !c.ok ? `<pre>${fr ? "" : `input:\n${esc(c.input)}\n`}expected:\n${esc(c.expected)}\ngot:\n${esc(c.got)}</pre>` : ""}${mine(c)}${c.error ? `<pre>${esc(c.error)}</pre>` : ""}${tle(c)}</div>`).join("")}</div>`;
 }
 
@@ -512,7 +528,7 @@ function touchStreak() {
 function streakNow() { const g = st.streak; return g && (g.last === dayKey() || g.last === dayAgo(1)) ? g.cur || 0 : 0; }
 const testsOf = () => (st.tests && typeof st.tests === "object" ? st.tests : (st.tests = {}));
 const testBest = (u) => Number(testsOf()[u]?.best) || 0;
-function xpNow() { return Q.reduce((a, p) => a + best(p), 0) + [1, 2].reduce((a, u) => a + 5 * testBest(u), 0); }
+function xpNow() { return Q.reduce((a, p) => a + best(p), 0) + [1, 2, 3, 4].reduce((a, u) => a + 5 * testBest(u), 0); }
 const BADGES = [
   ["first", "🌱", "First step", "Solve your first question", (c) => c.solved >= 1],
   ["s10", "🔟", "Warm-up", "Solve 10 questions", (c) => c.solved >= 10],
@@ -531,7 +547,7 @@ function badgeCtx() {
   const done = Q.filter((p) => isDone(p)), tp = {}, un = {};
   Q.forEach((p) => { (tp[p.topic] ||= []).push(p); (un[unitOf(p.topic)] ||= []).push(p); });
   const all = (o) => Object.values(o).filter((ps) => ps.every((p) => isDone(p))).length;
-  const ts = [1, 2].filter((u) => testsOf()[u]?.runs);
+  const ts = [1, 2, 3, 4].filter((u) => testsOf()[u]?.runs);
   return { solved: done.length, clean: done.filter((p) => !st.subs[p.id]?.peeked).length, hard: done.filter((p) => p.d >= 4).length, topics: all(tp), units: all(un),
     smax: Math.max(st.streak?.max || 0, streakNow()), tests: ts.length, tbest: Math.max(0, ...ts.map((u) => testBest(u) / (testsOf()[u].n || 20))) };
 }
@@ -833,10 +849,42 @@ function dtable(root, id, cols, rows, match, label) {
   $(`#${id}-t`).addEventListener("click", (e) => { const b = e.target.closest(".sortb"); if (!b) return; const i = +b.dataset.i; if (i === k) dir = -dir; else { k = i; dir = cols[i][3] ? -1 : 1; } draw(true); });
   draw();
 }
-const qLink = (id) => (QM[id] ? `<a href="#/p/${encodeURIComponent(id)}">${esc(QM[id].title)}</a>` : `<span class="muted">${esc(id.slice(0, 8))}</span>`);
+// Last submitted code of one student for one code/debug/project question (teacher-only `code` action); shown as escaped text.
+const CODE_KINDS = ["code", "debug", "project"];
+let codeSeq = 0;
+async function viewCode(email, qid) {
+  const box = $("#codev"); if (!box || !email || !QM[qid]) return;
+  const n = ++codeSeq, head = `<h3>${esc(QM[qid].title)} <span class="muted">· ${esc(email)}</span> <button type="button" class="btn alt" id="codex" style="font-size:13px">Close</button></h3>`;
+  const stop = busy(box, "Loading the code…");
+  try {
+    const r = await srv("code", qid, undefined, { email });
+    stop(); if (n !== codeSeq || !$("#codev")) return;
+    box.innerHTML = `<div class="card">${head}${typeof r.source === "string"
+      ? `<p class="muted">Last submission${r.time && !isNaN(Date.parse(r.time)) ? " · " + esc(fmt(Date.parse(r.time))) : ""} · ${num(r.passed)}/${num(r.total)} tests passed</p><pre>${esc(r.source)}</pre>`
+      : '<p class="muted">No saved code for this question (nothing submitted yet, or it was submitted before code saving started).</p>'}</div>`;
+  } catch (e) { stop(); if (e.ended || n !== codeSeq || !$("#codev")) return; box.innerHTML = `<div class="card bad" role="alert">${head}${esc(e.message)}</div>`; }
+  $("#codex") && ($("#codex").onclick = () => { codeSeq++; box.innerHTML = ""; });
+  box.focus();
+}
+// Teacher setting: wrong attempts before a student may open the solution (server `settings`; students get it through `me`).
+function peekSetting(box) {
+  box.innerHTML = `<div class="card"><label for="pk"><b>Solution lock</b>: wrong attempts before a student can open the solution</label>
+    <div class="row"><select id="pk" style="max-width:220px">${Array.from({ length: 11 }, (_, i) => `<option value="${i}"${i === peekN ? " selected" : ""}>${i === 0 ? "0 (always open)" : i}${i === PEEK_AFTER ? " (default)" : ""}</option>`).join("")}</select>
+    <button type="button" class="btn alt" id="pks">Save</button></div><div id="pkm" role="status"></div>
+    <p class="muted" style="font-size:13px">A solved question always shows its solution. Students who already have the page open get the new value at their next sign-in or reload.</p></div>`;
+  $("#pks").onclick = async () => {
+    const b = $("#pks"), v = +$("#pk").value; if (b.disabled) return; b.disabled = true;
+    try {
+      const r = await srv("settings", undefined, undefined, { peekAfter: v === PEEK_AFTER ? null : v });
+      setPeek(+r.settings?.peekAfter); if ($("#pkm")) $("#pkm").innerHTML = `<p class="ok">Saved: the solution unlocks after ${plural(peekN, "wrong attempt")}.</p>`;
+    } catch (e) { if (!e.ended && $("#pkm")) $("#pkm").innerHTML = `<p class="warn" role="alert">${esc(e.message)}</p>`; }
+    if ($("#pks")) $("#pks").disabled = false;
+  };
+}
+const qLink = (id) =>(QM[id] ? `<a href="#/p/${encodeURIComponent(id)}">${esc(QM[id].title)}</a>` : `<span class="muted">${esc(id.slice(0, 8))}</span>`);
 const cell1 = (v) => Math.round(v * 10) / 10;
 function dash(root, an) {
-  root.innerHTML = `<h2>Students (${an.students.length})</h2><div id="d-st"></div><p><button class="btn alt" type="button" id="csv-st">Download students.csv</button></p>
+  root.innerHTML = `<h2>Settings</h2><div id="d-set"></div><h2>Students (${an.students.length})</h2><div id="d-st"></div><p><button class="btn alt" type="button" id="csv-st">Download students.csv</button></p>
     <h2>Assignments</h2><div id="d-as"></div>
     <h2>Average solved by topic</h2><div id="d-tp"></div>
     <h2>Hardest 10 questions</h2><div id="d-hd"></div>
@@ -852,6 +900,7 @@ function dash(root, an) {
   $("#csv-st").onclick = () => downloadCsv("students.csv", csvStudents(an));
   $("#csv-q").onclick = () => downloadCsv("questions.csv", csvQuestions(an));
   teacherAssign($("#d-as"));
+  peekSetting($("#d-set"));
 }
 
 /* ---------------- assignments (server mode) ---------------- */
@@ -955,7 +1004,8 @@ function admin(srvRows, an) {
   const cell = (r, p) => {
     const v = r.s[p.id]; if (!v) return '<td class="muted" style="text-align:center">·</td>';
     const cls2 = v[0] >= p.points ? "ok" : v[0] > 0 ? "warn" : "bad";
-    return `<td class="${cls2}" style="text-align:center" title="${v[0]}/${p.points} · ${v[1]} tries${v[2] ? " · looked at solution" : ""}">${v[0] >= p.points ? "✓" : v[0]}${v[2] ? "👁" : ""}</td>`;
+    const vc = SERVER && CODE_KINDS.includes(p.kind) ? `<br><button type="button" class="sortb vc" style="font-size:11px;font-weight:400" data-e="${esc(r.e)}" data-q="${esc(p.id)}" aria-label="View code: ${esc(r.n)}, ${esc(p.title)}">View code</button>` : "";
+    return `<td class="${cls2}" style="text-align:center" title="${v[0]}/${p.points} · ${v[1]} tries${v[2] ? " · looked at solution" : ""}">${v[0] >= p.points ? "✓" : v[0]}${v[2] ? "👁" : ""}${vc}</td>`;
   };
   app.innerHTML = `<h1>Teacher: class view</h1>
     ${SERVER ? '<div id="dash"></div><h2>Question × student</h2>' : `<div class="card"><b>Add student codes</b> <span class="muted">(paste one code per line, or choose the files students sent)</span>
@@ -966,10 +1016,12 @@ function admin(srvRows, an) {
     <p class="muted">⚠ = the code looked edited or had impossible scores (hover for the reason). ${SERVER ? "Scores are recorded by the grading service." : "Scores in this version are self-reported by the student's browser."}</p>
     ${SERVER ? "" : "<h2>Question × student</h2>"}<select id="tp" aria-label="Topic">${topics.map((t) => `<option ${t === topic ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
     <p class="muted">✓ full points · number = partial · 0 = tried, not passed · · = not tried · 👁 = looked at the solution. Hover for tries.</p>
-    <div style="overflow:auto"><table><tr><th>Student</th>${cols.map((p, i) => `<th title="${esc(p.title)} (${p.points}p)" style="text-align:center">${i + 1}</th>`).join("")}<th>%</th></tr>
+    <div style="overflow:auto" id="mx"><table><tr><th>Student</th>${cols.map((p, i) => `<th title="${esc(p.title)} (${p.points}p)" style="text-align:center">${i + 1}</th>`).join("")}<th>%</th></tr>
       ${rows.map((r) => `<tr><td>${esc(r.n)}</td>${cols.map((p) => cell(r, p)).join("")}<td>${pct(cols.reduce((acc, p) => acc + Math.min(r.s[p.id]?.[0] || 0, p.points), 0), cols.reduce((acc, p) => acc + p.points, 0))}%</td></tr>`).join("")}</table></div>
+    <div id="codev" role="region" aria-label="Submitted code" tabindex="-1"></div>
     <ol>${cols.map((p) => `<li>${esc(p.title)} <span class="muted">${LEVELS[p.d]} · ${KINDS[p.kind]} · ${p.points}p</span></li>`).join("")}</ol>` : '<p class="muted">No students added yet.</p>'}`;
   if (SERVER && $("#dash")) dash($("#dash"), an || normAn());
+  $("#mx")?.addEventListener("click", (e) => { const b = e.target.closest(".vc"); if (b) viewCode(b.dataset.e, b.dataset.q); });
   const add = async (text) => {
     const c = loadClass(); let ok = 0; const bad = [], warns = [];
     for (const tok of text.split(/\s+/).filter(Boolean)) {
